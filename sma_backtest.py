@@ -1,17 +1,3 @@
-"""
-SMA Crossover backtest for SPY using yfinance and backtesting.py
-
-This script downloads 10 years of daily SPY data, computes 50-day and 200-day
-simple moving averages (SMAs) using pandas, defines a `SmaCross` strategy using
-backtesting.py, runs the backtest, prints results, and plots the equity/metrics.
-
-Usage:
-    python sma_backtest.py
-
-Requires: yfinance, pandas, backtesting, matplotlib, numpy
-"""
-
-from datetime import datetime
 import pandas as pd
 import yfinance as yf
 from backtesting import Backtest, Strategy
@@ -29,6 +15,8 @@ class SmaCross(Strategy):
         # The DataFrame already has SMA50 and SMA200 columns; register them as
         # indicators with the backtesting framework so they are available in
         # `next` and show on plots.
+        # Register the precomputed SMA columns so they are plotted and
+        # available as indicator series within the strategy.
         self.sma50 = self.I(lambda x: x, self.data.SMA50)
         self.sma200 = self.I(lambda x: x, self.data.SMA200)
 
@@ -54,64 +42,24 @@ def download_and_prepare(symbol: str = "SPY") -> pd.DataFrame:
     df = yf.download(symbol, period="10y", interval="1d", auto_adjust=True, progress=False)
 
     if df.empty:
-        raise RuntimeError("No data downloaded for symbol: {}".format(symbol))
+        raise RuntimeError(f"No data downloaded for symbol: {symbol}")
 
-    # yfinance may return MultiIndex columns (e.g., ('Close','SPY')).
-    # Flatten them to single-level names preferring the first level when present.
+    # yfinance may return MultiIndex columns (e.g., ('Close','SPY')). Flatten.
     if isinstance(df.columns, pd.MultiIndex):
-        new_cols = []
-        for col in df.columns:
-            # col is a tuple, prefer the first non-empty element
-            chosen = None
-            for part in col:
-                if part is not None and str(part).strip() != "":
-                    chosen = str(part)
-                    break
-            if chosen is None:
-                # fallback to joined representation
-                chosen = "_".join([str(p) for p in col if p is not None and str(p).strip() != ""]) or str(col)
-            new_cols.append(chosen)
-        df.columns = new_cols
+        df.columns = [c[0] if isinstance(c, tuple) else c for c in df.columns]
 
-    # Make sure column names expected by backtesting.py exist
-    # backtesting expects columns 'Open','High','Low','Close','Volume'
-    # yfinance returns these when auto_adjust=True (Close is adjusted close), so we keep them.
-
-    # yfinance column name differences: prefer 'Close', fall back to 'Adj Close'
+    # Ensure Close exists (use Adj Close if necessary)
     if "Close" not in df.columns and "Adj Close" in df.columns:
-        # create a Close column from adjusted close if necessary
         df["Close"] = df["Adj Close"]
-    elif "Close" not in df.columns:
-        # If neither column exists, show available columns to help debugging
-        raise RuntimeError(
-            "Expected a 'Close' or 'Adj Close' column in downloaded data; found: {}".format(
-                list(df.columns)
-            )
-        )
+    if "Close" not in df.columns:
+        raise RuntimeError(f"No 'Close' or 'Adj Close' column in downloaded data; found: {list(df.columns)}")
 
-    # Compute SMAs using pandas
+    # Compute SMAs using pandas (fast 50-day and slow 200-day)
     df["SMA50"] = df["Close"].rolling(window=50, min_periods=1).mean()
     df["SMA200"] = df["Close"].rolling(window=200, min_periods=1).mean()
 
-    # Drop initial rows where SMA200 is NaN or not meaningful to avoid lookahead issues
-    # Debug: show columns and head to understand the DataFrame structure if something goes wrong
-    print("Downloaded data columns:", list(df.columns))
-    try:
-        print("Data sample:\n", df[["Close", "SMA50", "SMA200"]].head(10))
-    except Exception:
-        # If selecting those columns fails, show a smaller sample and continue to error handling below
-        print("Could not display Close/SMA sample; available columns:\n", list(df.columns)[:10])
-
-    # Be defensive: ensure the SMA columns exist before calling dropna to avoid KeyError
-    subset_cols = [c for c in ("SMA50", "SMA200") if c in df.columns]
-    if len(subset_cols) < 2:
-        raise RuntimeError("SMA columns not found after computation; available columns: {}".format(list(df.columns)))
-
-    try:
-        df = df.dropna(subset=subset_cols).copy()
-    except KeyError as e:
-        # Convert to RuntimeError with more info
-        raise RuntimeError(f"dropna failed; attempted subset: {subset_cols}; available columns: {list(df.columns)}") from e
+    # Drop initial rows where SMAs are not yet meaningful
+    df = df.dropna(subset=["SMA50", "SMA200"]).copy()
 
     return df
 
